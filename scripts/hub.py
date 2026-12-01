@@ -18,14 +18,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "gateway"))
-from hub_data import (AGENT_ID, MAX_CONTEXT_BYTES, READER_NAME, context_text,
-                      load_readers, load_snapshot, read_bounded)
+from hub_data import (AGENT_ID, MAX_CONTEXT_BYTES, MAX_DOCUMENTS, PERSONAL_CONTEXT, READER_NAME,
+                      context_text, load_readers, load_snapshot, read_bounded, validate_grants, validate_id)
 
 RUNTIME = ROOT / "runtime"
 DATA = RUNTIME / "data"
 ADMIN = RUNTIME / "admin"
 READERS = RUNTIME / "readers" / "registry.json"
 CONTEXT = "hub-context.md"
+NOTES_DIR = "hub-notes"
 CONFIG = ROOT / ".env"
 CONFIG_KEYS = {"COMPOSE_PROJECT_NAME", "HUB_OWNER_UID", "HUB_OWNER_GID", "HUB_SOCKET_GID"}
 
@@ -156,42 +157,80 @@ def git(repo: Path, *args: str) -> bytes:
                                     "-c", "commit.gpgsign=false", *args], env=env)
 
 
-def publish(data: Path, agent_id: str, proposed: bytes, *, initial=False):
-    text = context_text(proposed)
-    repo = memory_repo(data, agent_id)
-    source = repo / CONTEXT
-    if source.is_symlink() or (source.exists() and not source.is_file()):
-        raise ValueError("Invalid context file in the Letta repository.")
-    tracked = git(repo, "ls-tree", "HEAD", "--", CONTEXT)
-    if tracked and (not tracked.startswith(b"100644 blob ") or not source.is_file()):
-        raise ValueError("The committed context requires manual repair.")
-    before = git(repo, "show", f"HEAD:{CONTEXT}") if tracked else b""
-    existing = read_bounded(source, MAX_CONTEXT_BYTES) if source.exists() else b""
-    if existing not in (before, proposed):
-        raise ValueError("Unpublished changes exist in Letta MemFS. Review and preserve them before publishing.")
-    if initial and before not in (b"", proposed):
-        raise ValueError("An existing Letta context requires an explicit publish command.")
-    if before != proposed:
-        atomic_write(source, proposed)
-        git(repo, "add", "--", CONTEXT)
-        git(repo, "-c", "user.name=Personal Agent Hub", "-c", "user.email=hub@localhost", "commit",
-            "--only", "-m", "Publish owner-approved personal context", "--", CONTEXT)
-    revision = git(repo, "rev-parse", "HEAD").decode().strip()
-    committed = git(repo, "show", f"{revision}:{CONTEXT}")
-    if committed != proposed:
-        raise ValueError("The Letta commit differs from the approved bytes.")
-    save_json(data / "published" / "context.json", {"schema": 1, "agent_id": agent_id,
-                                                   "revision": revision, "text": text})
-    print(f"Published Letta revision {revision}.")
+def note_path(document_id: str) -> str:
+    validate_id(document_id)
+    return CONTEXT if document_id == PERSONAL_CONTEXT else f"{NOTES_DIR}/{document_id}.md"
+
+
+def committed_note(repo: Path, revision: str, path: str) -> bytes | None:
+    tracked = git(repo, "ls-tree", revision, "--", path)
+    if not tracked:
+        return None
+    if not tracked.startswith(b"100644 blob "):
+        raise ValueError(f"Expected Markdown stored as a regular file in Letta MemFS at {path}.")
+    return git(repo, "show", f"{revision}:{path}")
 
 
 def verify_snapshot(data: Path) -> dict:
     snapshot = load_snapshot(data / "published" / "context.json")
     repo = memory_repo(data, snapshot["agent_id"])
-    content = git(repo, "show", f"{snapshot['revision']}:{CONTEXT}")
-    if content != snapshot["text"].encode():
-        raise ValueError("Published context differs from its recorded Letta revision.")
+    if git(repo, "cat-file", "-t", snapshot["revision"]).strip() != b"commit":
+        raise ValueError("The publication revision must refer to a Letta commit.")
+    for document_id, document in snapshot["documents"].items():
+        path = note_path(document_id)
+        if (git(repo, "cat-file", "-t", document["revision"]).strip() != b"commit"
+                or committed_note(repo, document["revision"], path) != document["text"].encode()):
+            raise ValueError(f"Published document {document_id} differs from its recorded Letta revision.")
     return snapshot
+
+
+def publish(data: Path, agent_id: str, proposed: bytes, *, document_id=PERSONAL_CONTEXT, initial=False):
+    text = context_text(proposed)
+    path = note_path(document_id)
+    repo = memory_repo(data, agent_id)
+    snapshot_path = data / "published" / "context.json"
+    if snapshot_path.exists():
+        snapshot = verify_snapshot(data)
+        if snapshot["agent_id"] != agent_id:
+            raise ValueError("Published memory belongs to a different Letta agent.")
+        documents = snapshot["documents"]
+    else:
+        if document_id != PERSONAL_CONTEXT:
+            raise ValueError("Initialize or recover the personal context before publishing a topic.")
+        documents = {}
+    if document_id not in documents and len(documents) >= MAX_DOCUMENTS:
+        raise ValueError(f"The catalog is limited to {MAX_DOCUMENTS} published documents.")
+
+    source = repo / path
+    if source.resolve() != source or (source.exists() and not source.is_file()):
+        raise ValueError("Invalid context path in the Letta repository.")
+    before = committed_note(repo, "HEAD", path)
+    existing = read_bounded(source, MAX_CONTEXT_BYTES) if source.exists() else None
+    if existing not in (before, proposed):
+        raise ValueError("Unpublished changes exist in Letta MemFS. Review and preserve them before publishing.")
+    if initial and (before not in (None, proposed) or git(repo, "ls-tree", "HEAD", "--", NOTES_DIR)):
+        raise ValueError("Existing Letta memory requires explicit publication or restore.")
+    if before != proposed:
+        if git(repo, "diff", "--cached", "--name-only", "--", path):
+            index = git(repo, "ls-files", "--stage", "--", path)
+            if not index.startswith(b"100644 ") or git(repo, "show", f":{path}") != proposed:
+                raise ValueError("The document has staged changes. Review and preserve them before publishing.")
+        source.parent.mkdir(mode=0o700, exist_ok=True)
+        atomic_write(source, proposed)
+        git(repo, "add", "--", path)
+        git(repo, "-c", "user.name=Personal Agent Hub", "-c", "user.email=hub@localhost", "commit",
+            "--only", "-m", f"Publish owner-approved context: {document_id}", "--", path)
+
+    previous = documents.get(document_id)
+    if previous is not None and previous["text"] == text:
+        print(f"{document_id} is already published at Letta revision {previous['revision']}.")
+        return
+    revision = git(repo, "rev-parse", "HEAD").decode().strip()
+    if committed_note(repo, revision, path) != proposed:
+        raise ValueError("The Letta commit differs from the approved bytes.")
+    documents[document_id] = {"revision": revision, "text": text}
+    save_json(snapshot_path, {"schema": 2, "agent_id": agent_id, "revision": revision, "documents": documents})
+    print(f"Published {document_id} at Letta revision {revision}.")
 
 
 def approve(phrase: str):
@@ -215,7 +254,8 @@ def deploy():
     print(f"Healthy. MCP socket: {RUNTIME / 'socket' / 'mcp.sock'}")
 
 
-def publish_reviewed(file: Path):
+def publish_reviewed(file: Path, document_id: str):
+    note_path(document_id)
     require_local_docker()
     agent_id = managed_agent()
     proposed = read_bounded(file, MAX_CONTEXT_BYTES)
@@ -225,14 +265,27 @@ def publish_reviewed(file: Path):
         snapshot = verify_snapshot(DATA)
         if snapshot["agent_id"] != agent_id:
             raise ValueError("Published memory belongs to a different Letta agent.")
-        current = snapshot["text"]
-    print("".join(difflib.unified_diff(current.splitlines(True), proposed_text.splitlines(True),
-                                       fromfile="published", tofile="proposed")), end="")
-    approve(f"publish {get_config()['COMPOSE_PROJECT_NAME']}")
-    publish(DATA, agent_id, proposed)
+        current = snapshot["documents"].get(document_id, {}).get("text", "")
+    recipients = [name for name, reader in load_readers(READERS).items() if document_id in reader["allow"]]
+    print(f"Readers with access to {document_id}: {', '.join(sorted(recipients)) or 'none'}")
+    diff = difflib.unified_diff(current.splitlines(True), proposed_text.splitlines(True),
+                                fromfile="published", tofile="proposed")
+    for line in diff:
+        print(line, end="" if line.endswith("\n") else "\n\\ No newline at end of file\n")
+    project = get_config()["COMPOSE_PROJECT_NAME"]
+    approve(f"publish {project}" if document_id == PERSONAL_CONTEXT else f"publish {project}/{document_id}")
+    publish(DATA, agent_id, proposed, document_id=document_id)
 
 
-def enroll(name: str, kind: str):
+def configured_grants(grants: list[str]) -> list[str]:
+    grants = validate_grants(grants)
+    snapshot = load_snapshot(DATA / "published" / "context.json")
+    if unknown := set(grants) - snapshot["documents"].keys():
+        raise ValueError(f"Publish these documents before granting access: {', '.join(sorted(unknown))}.")
+    return grants
+
+
+def enroll(name: str, kind: str, grants: list[str] | None = None):
     if not READER_NAME.fullmatch(name):
         raise ValueError("Use a lowercase reader name such as laptop-personal.")
     if not sys.stdout.isatty():
@@ -240,11 +293,41 @@ def enroll(name: str, kind: str):
     readers = load_readers(READERS)
     if name in readers or len(readers) >= 200:
         raise ValueError("Reader already exists or the reader registry is full.")
+    allow = [PERSONAL_CONTEXT] if grants is None else configured_grants(grants)
     token = secrets.token_urlsafe(32)
-    readers[name] = {"kind": kind, "sha256": hashlib.sha256(token.encode()).hexdigest()}
+    readers[name] = {"kind": kind, "sha256": hashlib.sha256(token.encode()).hexdigest(), "allow": allow}
     save_json(READERS, readers)
     print("Save this token in your secret manager. It is displayed once.")
     print(token)
+
+
+def set_scope(name: str, grants: list[str]):
+    readers = load_readers(READERS)
+    if name not in readers:
+        raise ValueError("Reader does not exist.")
+    allow = configured_grants(grants)
+    print(f"{name}: {', '.join(readers[name]['allow']) or 'none'} → {', '.join(allow) or 'none'}")
+    approve(f"scope {name}")
+    readers[name]["allow"] = allow
+    save_json(READERS, readers)
+
+
+def withdraw(document_id: str):
+    validate_id(document_id)
+    if document_id == PERSONAL_CONTEXT:
+        raise ValueError("The personal context is required. Publish a replacement or change reader grants.")
+    snapshot = verify_snapshot(DATA)
+    if document_id not in snapshot["documents"]:
+        raise ValueError("Document is not published.")
+    readers = load_readers(READERS)
+    approve(f"withdraw {document_id}")
+    for reader in readers.values():
+        if document_id in reader["allow"]:
+            reader["allow"].remove(document_id)
+    save_json(READERS, readers)
+    del snapshot["documents"][document_id]
+    save_json(DATA / "published" / "context.json", snapshot)
+    print(f"Withdrew {document_id} from all readers. Its Letta history remains available to the operator.")
 
 
 def revoke(name: str):
@@ -337,10 +420,21 @@ def main():
     commands.add_parser("prepare")
     commands.add_parser("deploy")
     commands.add_parser("status")
-    commands.add_parser("publish").add_argument("file", type=Path)
+    notes = commands.add_parser("publish")
+    notes.add_argument("file", type=Path)
+    notes.add_argument("--id", default=PERSONAL_CONTEXT, dest="document_id")
+    commands.add_parser("notes", help="List published document IDs and revisions")
+    commands.add_parser("withdraw").add_argument("document_id")
+    commands.add_parser("readers", help="List reader labels and document grants")
     add = commands.add_parser("enroll")
     add.add_argument("name")
     add.add_argument("--kind", choices=("codex", "tunnel"), default="codex")
+    add.add_argument("--allow", action="append", metavar="DOCUMENT_ID")
+    scope = commands.add_parser("scope", help="Replace a reader's entire document grant list")
+    scope.add_argument("name")
+    choice = scope.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--allow", action="append", metavar="DOCUMENT_ID")
+    choice.add_argument("--none", dest="allow", action="store_const", const=[])
     commands.add_parser("revoke").add_argument("name")
     save = commands.add_parser("backup")
     save.add_argument("recipient")
@@ -367,9 +461,19 @@ def main():
             compose("exec", "-T", "gateway", "python", "/app/server.py", "health", capture=True)
             print(f"Letta revision {verify_snapshot(DATA)['revision']}")
         elif args.command == "publish":
-            publish_reviewed(args.file)
+            publish_reviewed(args.file, args.document_id)
+        elif args.command == "notes":
+            for document_id, document in sorted(verify_snapshot(DATA)["documents"].items()):
+                print(f"{document_id}\t{document['revision']}")
+        elif args.command == "withdraw":
+            withdraw(args.document_id)
+        elif args.command == "readers":
+            for name, reader in sorted(load_readers(READERS).items()):
+                print(f"{name}\t{reader['kind']}\t{', '.join(reader['allow']) or 'none'}")
+        elif args.command == "scope":
+            set_scope(args.name, args.allow)
         elif args.command == "enroll":
-            enroll(args.name, args.kind)
+            enroll(args.name, args.kind, args.allow)
         elif args.command == "revoke":
             revoke(args.name)
         elif args.command == "backup":

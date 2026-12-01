@@ -6,6 +6,8 @@ The configured Compose project identifies a deployment. Its single Letta `agent-
 
 Codex on multiple machines can read the same VPS over separately enrolled SSH keys and MCP tokens. Two accounts using the same Codex host and configuration share the configured MCP capability unless you launch them with separate OS users or separate `CODEX_HOME` directories, secret sources and reader labels. Keep personal and work material in separate hub deployments when it differs in audience. Swap a lost token by enrolling a new label, testing it, and revoking the old label. For a lost device, also remove its SSH public key and end any existing SSH sessions. The gateway checks the registry on every request.
 
+Within a deployment the operator grants each reader an explicit set of published document IDs. The gateway applies the grants to both search and fetch. These grants are useful for limiting a device or a workspace plugin to selected memory. Holders of the same tunnel credential share those grants. The isolation boundary for another person or untrusted tenant is a separate deployment.
+
 Use one writable primary per hub. Other servers can be readers or cold recovery targets. Take a backup, restore to a new deployment, verify the recorded Letta ID and context revision, and explicitly turn off publishing and tunnel service on the old primary before opening reads on the promoted one. Re-enroll credentials at the recovery target. The MVP has no automatic replication, distributed coordination, or failover.
 
 ## Operating roles
@@ -13,7 +15,7 @@ Use one writable primary per hub. Other servers can be readers or cold recovery 
 - **Owner/operator** enrolls devices, reviews effective diffs, approves publication, selects backup recipients, and authorizes restore. Docker access is administrator-equivalent. Keep it on a dedicated operator account.
 - **Codex or ChatGPT** uses local or product-approved tools for its own work and reads the published context when needed. It can draft a memory update for review.
 - **Letta** owns the memory agent and the Git-backed context repository. The MVP creates that agent without running model turns or exposing Letta's shell, tool or provider surfaces. Secrets and full chats belong in their existing systems.
-- **MCP gateway** reads a single approved document. It rejects unauthenticated requests, arbitrary document identifiers, and unrecognized methods. It holds reader token hashes and the approved snapshot. The outbound OpenAI tunnel, when enabled, holds a separately scoped Platform key and a single tunnel reader token.
+- **MCP gateway** reads approved documents within the caller’s grants. It rejects unauthenticated requests, ungranted document identifiers, and unrecognized methods. It holds reader token hashes and the approved snapshot. The outbound OpenAI tunnel, when enabled, holds a separately scoped Platform key and a single tunnel reader token.
 
 ## Adding another person later
 

@@ -15,7 +15,20 @@ python3 scripts/hub.py status
 python3 scripts/hub.py enroll laptop-personal
 ```
 
-Save the reader token shown once in your password manager. Transfer the reviewed repository to each client machine, then follow the [Codex setup](docs/clients.md#local-codex) or check [ChatGPT eligibility and setup](docs/clients.md#chatgpt-web). The default stack requires no model provider key. Your client uses its existing model and account, and reads the hub's committed context when requested.
+Save the reader token shown once in your password manager. Use the [portable client profile](docs/clients.md#portable-codex-profile) to reuse Codex, OpenSSH, and Skills configuration on each machine. See [ChatGPT eligibility and setup](docs/clients.md#chatgpt-web) for the optional private tunnel. Your client uses its existing model and account and reads committed context when requested. The default stack requires no model provider key.
+
+## Share a topic
+
+Publish a reviewed Markdown file and grant the intended reader access:
+
+```bash
+python3 scripts/hub.py publish /private/handoff.md --id project-handoff
+python3 scripts/hub.py scope laptop-personal --allow personal-context --allow project-handoff
+python3 scripts/hub.py notes
+python3 scripts/hub.py readers
+```
+
+The catalog holds up to 32 documents of up to 8 KiB each. Search and fetch use each reader's grants. New topics start with no readers. Clients can use `search` with `*` to list documents they can access. See [publishing and reader access](docs/operations.md#publish-and-manage-access) for approval, withdrawal and upgrading from the single-document release.
 
 ```text
 Codex host ── OpenSSH ────────────────────────┐
@@ -26,12 +39,13 @@ Eligible ChatGPT / API ── OpenAI TLS tunnel ──┘                       
 Operator → private Letta App Server → Letta MemFS Git repository ──────────────────────┘
 ```
 
-Letta App Server and the MCP process each run with no container network. Letta listens only on its own container loopback and uses a separate admin token. The MCP gateway serves only `search` and `fetch` over a permissioned Unix socket. It reads a publication tied to a specific MemFS Git revision and has no mount of Letta state or administrative credentials. There is no public HTTP listener, reverse proxy, database service, or generic tool execution surface. The optional connector uses outbound TLS to OpenAI and does not add an inbound port. Letta upstream supplies App Server, the local store, and MemFS. The hub supplies only the publication and tool boundary. [Letta self-hosting](https://docs.letta.com/self-hosting) · [OpenAI Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+Letta App Server and the MCP process each run with no container network. Letta listens only on its own container loopback and uses a separate admin token. The MCP gateway serves only `search` and `fetch` over a permissioned Unix socket. It reads a publication whose documents are each tied to a MemFS Git revision and has no mount of Letta state or administrative credentials. There is no public HTTP listener, reverse proxy, database service, or generic tool execution surface. The optional connector uses outbound TLS to OpenAI and does not add an inbound port. Letta upstream supplies App Server, the local store, and MemFS. The hub supplies only the publication and tool boundary. [Letta self-hosting](https://docs.letta.com/self-hosting) · [OpenAI Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
 ## Repository layout
 
 ```text
 compose.yaml, .env.example     Container topology and per-host settings
+client.example.toml            Portable Codex, OpenSSH, MCP, and Skills profile
 letta/                         Pinned-App-Server bootstrap and initial sample
 gateway/                      Read-only MCP server, base image, hashed Python lock
 scripts/                       Operator CLI, Codex adapter, optional OpenAI tunnel launcher

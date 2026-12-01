@@ -30,18 +30,29 @@ Match User hub-reader
 
 Validate with `sshd -t` and check the effective rule with `sshd -T -C user=hub-reader,host=your-vps,addr=192.0.2.10` using your real test source IP. Apply configuration manually with an operator session kept open. `MaxSessions 0` blocks shell, login and subsystem sessions while allowing forwarding. Unix socket forwarding relies on the account's filesystem permissions. Protect other host sockets independently, keep this user out of Docker, and avoid unrelated group memberships. Use a distinct public key per host. [OpenSSH client forwarding](https://man.openbsd.org/ssh.1) · [OpenSSH server settings](https://man.openbsd.org/sshd_config)
 
-## Publish and revoke
+## Publish and manage access
 
-1. Draft a replacement Markdown document of up to 8,192 UTF-8 bytes. Keep it outside the tracked source tree. The owning agent's root MemFS points to `hub-context.md`. This one document is what enrolled clients can read.
-2. Run `python3 scripts/hub.py publish /private/path/context.md` from a private terminal. Review the diff and confirm by typing `publish <compose-project>`. The command commits the reviewed bytes to the Letta MemFS repository and atomically updates the gateway publication. If interrupted between the commit and publication, rerun with the same file. Do not edit this managed MemFS file concurrently through another client.
-3. Verify using `tests/smoke.py` and one intended reader credential. Test revocation with a spare reader, then run `python3 scripts/hub.py revoke spare-reader`, type the requested approval phrase, and confirm the old token yields HTTP 401. For a lost SSH key, also revoke it on the host and terminate the associated sessions.
+Write reviewed Markdown files of up to 8,192 UTF-8 bytes. Store drafts outside the tracked source tree. `publish FILE` still publishes the default `personal-context` document at `hub-context.md` in Letta MemFS. `publish FILE --id project-alpha` publishes a separate document at `hub-notes/project-alpha.md`. IDs use lowercase letters, digits and hyphens, and must start with a letter. The catalog supports 32 published documents. Use `notes` to view each ID and its Letta revision.
 
-Only the operator can modify this deployment through its shipped interfaces. Client reads require approval in the supplied Codex configuration and in the Responses API example. Backups, the Git history, and data previously returned to a client may retain earlier values after a publication changes. A full purge is a separate manual data-retention operation. Keep credentials, private keys and full work conversations out of memory. Approve writes, permission changes, disabling access, and any data removal through the operator's terminal. The CLI offers no in-place destructive restore or data-wipe command.
+```bash
+python3 scripts/hub.py publish /private/handoff.md --id project-handoff
+python3 scripts/hub.py enroll build-server --allow project-handoff
+python3 scripts/hub.py scope laptop-personal --allow personal-context --allow project-handoff
+python3 scripts/hub.py readers
+```
+
+Publishing shows the recipient labels and proposed diff before asking for confirmation. On a publication interruption, rerun with the same file and ID. The gateway keeps the previous publication until the approved content is projected. A Git commit made separately in MemFS does not publish a draft. Each reader can search and fetch only granted documents. `scope` replaces the entire grant list after approval and `scope READER --none` clears it. A new topic starts with zero grants. Existing credentials from the first release and new credentials enrolled without `--allow` retain access to `personal-context` only.
+
+`withdraw ID` removes a topic from the gateway and removes its grants, after confirmation. Reusing the ID requires explicit grants again. The default `personal-context` stays in the catalog. Use `revoke NAME` to invalidate the whole credential. Existing responses, Git history and backups can retain earlier text. A full purge is a separate manual retention operation. For a lost SSH key, remove the public key on the host and end its existing sessions.
+
+### Upgrade a single-document installation
+
+Take a backup with your existing release before changing the checkout. Switch to the new reviewed revision and run `python3 scripts/hub.py deploy` to rebuild the gateway before publishing topics or changing grants. The new gateway can read the original snapshot and registry in place. The first new publication or grant edit writes the corresponding updated format. To return to the first release after that point, use the pre-upgrade archive in a fresh deployment. Old archives can also be restored with the new release.
 
 ## Back up and recover
 
 1. Generate an age identity on a trusted separate machine using `age-keygen -o /private/recovery-identity.txt`. Put only its public recipient on the VPS and keep the private identity separately in the recovery vault. An age recipient is public and can be used by anyone to encrypt, so keep independent record of archive provenance and checksums.
-2. Create a private backup directory and run `python3 scripts/hub.py backup <age-public-recipient> backups/hub-YYYY-MM-DD.tar.gz.age`. It verifies the publication, stops Letta for a consistent disk snapshot, streams the archive through age, and starts Letta again when it was running. The gateway can serve the last verified publication during the backup. Upload the encrypted archive to separate storage and record its checksum, the checked-out Git revision and the source host. The archive includes Letta state and the published revision. It excludes the reader registry, admin token, SSH keys, runtime API keys and `.env`.
+2. Create a private backup directory and run `python3 scripts/hub.py backup <age-public-recipient> backups/hub-YYYY-MM-DD.tar.gz.age`. It verifies the publication, stops Letta for a consistent disk snapshot, streams the archive through age, and starts Letta again when it was running. The gateway can serve the last verified publication during the backup. Upload the encrypted archive to separate storage and record its checksum, the checked-out Git revision and the source host. The archive includes Letta state and the publication with each document’s revision. It excludes the reader registry, admin token, SSH keys, runtime API keys and `.env`.
 3. On a recovery target, use a fresh checkout at the same code pin and a unique Compose project name. Run `prepare` and configure the operator UID/GID and socket group. Do not run `deploy` before restore. Bring the private age identity to the trusted recovery host only for the recovery window.
 4. Run `python3 scripts/hub.py restore /private/hub-YYYY-MM-DD.tar.gz.age /private/recovery-identity.txt`. Verify the archive source and approve the named empty destination in the terminal. It validates the encrypted archive and recorded Letta commit before adopting the state. Then run `deploy`, compare the Letta revision, issue fresh credentials and perform the client smoke test. Existing Docker containers or populated destination state cause restore to refuse. If a test archive fails validation the target remains recoverable.
 5. Rehearse restore before depending on the first backup. Pick an interval that meets your recovery point objective, keep backups off-host and rotate them using your chosen retention policy. When migrating the primary, follow [the server identity plan](identity.md#one-owner-multiple-accounts-and-servers).
@@ -52,7 +63,7 @@ With a valid holder's credential in `PERSONAL_AGENT_HUB_TOKEN`, run on the VPS a
 
 ```bash
 python3 scripts/hub.py status   # operator only
-python3 tests/smoke.py runtime/socket/mcp.sock --expect 'Personal Agent Hub is ready.'
+python3 tests/smoke.py runtime/socket/mcp.sock --id personal-context --expect 'Personal Agent Hub is ready.'
 ```
 
 The live smoke checks gateway readiness, rejects an unauthenticated request, initializes MCP, verifies the read-only tool list and fetches a known document. Use a current harmless marker after replacing the sample. Test from each actual client execution environment. In Codex, `/mcp` should list the hub and a fetch should return the same revision. In a permitted ChatGPT web account, confirm plugin discovery, fetch a harmless fixture and inspect the integration's reader label in gateway logs. When checking exposure, verify that Compose publishes no ports and that unapproved remote addresses cannot access the VPS SSH port. Keep archive restore, reader revocation, and a service restart in your acceptance checklist.

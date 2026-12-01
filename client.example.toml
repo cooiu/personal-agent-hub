@@ -1,0 +1,20 @@
+# Copy to client.local.toml and use the same reviewed profile on your devices.
+skills = ["hub-context"]
+
+[codex]
+name = "personal_agent_hub"
+port = 8765
+token_env = "PERSONAL_AGENT_HUB_TOKEN"
+
+[ssh]
+alias = "personal-hub"
+host = "vps.example.com"
+user = "hub-reader"
+port = 22
+remote_socket = "/srv/personal-agent-hub/runtime/socket/mcp.sock"
+
+# Optional server. Review its endpoint and tool names before enabling the table.
+# [mcp_servers.reference_docs]
+# url = "https://tools.example.com/mcp"
+# enabled_tools = ["search_docs"]
+# token_env = "REFERENCE_DOCS_TOKEN"

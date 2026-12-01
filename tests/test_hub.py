@@ -99,6 +99,40 @@ class GatewayTests(unittest.TestCase):
 
         asyncio.run(discover_and_fetch())
 
+    def test_topics_are_filtered_for_both_clients_and_live_scope_changes(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.snapshot.write_text(json.dumps({
+            "schema": 2, "agent_id": AGENT_ID, "revision": "c" * 40,
+            "documents": {
+                "personal-context": {"revision": "a" * 40, "text": "# General\nOrdinary guidance."},
+                "work-handoff": {"revision": "b" * 40, "text": "# 项目交接\n交接事项和 Release status."},
+                "private-notes": {"revision": "c" * 40, "text": "# Private planning\nconfidential marker."},
+            },
+        }))
+        readers = json.loads(self.registry.read_text())
+        readers["openai"]["allow"] = ["work-handoff"]
+        self.registry.write_text(json.dumps(readers))
+        tunnel = {"X-Hub-Tunnel-Key": TUNNEL_TOKEN}
+
+        def hits(auth, query="*"):
+            return [hit["id"] for hit in call(self.client, "search", {"query": query}, auth)["results"]]
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            result = list(pool.map(hits, [AUTH, tunnel] * 2))
+        self.assertEqual(result, [["personal-context"], ["work-handoff"]] * 2)
+        self.assertEqual(hits(tunnel, "交接事项，ＲＥＬＥＡＳＥ"), ["work-handoff"])
+        self.assertEqual(hits(tunnel, "confidential marker"), [])
+        published = call(self.client, "fetch", {"id": "work-handoff"}, tunnel)
+        self.assertEqual((published["title"], published["metadata"]), ("项目交接", {"revision": "b" * 40}))
+        denied = rpc(self.client, "tools/call", {"name": "fetch", "arguments": {"id": "private-notes"}}, tunnel).json()
+        missing = rpc(self.client, "tools/call", {"name": "fetch", "arguments": {"id": "not-present"}}, tunnel).json()
+        self.assertEqual(denied, missing)
+        self.assertTrue(denied["result"]["isError"])
+        readers["openai"]["allow"] = []
+        self.registry.write_text(json.dumps(readers))
+        self.assertEqual(hits(tunnel), [])
+
     def test_authentication_channels_and_revocation(self):
         self.assertEqual(rpc(self.client, "tools/list", auth={}).status_code, 401)
         self.assertEqual(rpc(self.client, "tools/list", auth={"Authorization": "Bearer wrong"}).status_code, 401)
@@ -159,6 +193,50 @@ class OperatorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             hub.verify_snapshot(self.data)
 
+    def test_legacy_snapshot_upgrade_keeps_personal_revision_and_ignores_drafts(self):
+        hub.publish(self.data, AGENT_ID, b"Hello\n", initial=True)
+        old = hub.verify_snapshot(self.data)["revision"]
+        projection = self.data / "published" / "context.json"
+        projection.write_text(json.dumps({"schema": 1, "agent_id": AGENT_ID, "revision": old, "text": "Hello\n"}))
+        notes = self.repo / "hub-notes"
+        notes.mkdir()
+        (notes / "unpublished.md").write_text("This is a draft.\n")
+        hub.git(self.repo, "add", "--", "hub-notes/unpublished.md")
+        hub.git(self.repo, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "Other task")
+        hub.publish(self.data, AGENT_ID, b"# Topic\nUseful notes.\n", document_id="project-alpha")
+        state = hub.verify_snapshot(self.data)
+        self.assertEqual(state["documents"]["personal-context"]["revision"], old)
+        self.assertEqual(set(state["documents"]), {"personal-context", "project-alpha"})
+        self.assertNotEqual(state["revision"], old)
+
+    def test_withdraw_also_removes_grants_before_id_reuse(self):
+        hub.publish(self.data, AGENT_ID, b"Hello\n", initial=True)
+        hub.publish(self.data, AGENT_ID, b"Topic A\n", document_id="topic-a")
+        registry = self.data / "registry.json"
+        registry.write_text(json.dumps(REGISTRY_FIXTURE))
+        with patch.multiple(hub, DATA=self.data, READERS=registry, approve=lambda phrase: None):
+            hub.set_scope("openai", ["topic-a"])
+            self.assertEqual(hub.load_readers(registry)["openai"]["allow"], ["topic-a"])
+            with self.assertRaises(ValueError):
+                hub.set_scope("openai", ["missing"])
+            hub.withdraw("topic-a")
+            self.assertEqual(hub.load_readers(registry)["openai"]["allow"], [])
+            self.assertNotIn("topic-a", hub.verify_snapshot(self.data)["documents"])
+            self.assertEqual(hub.git(self.repo, "show", "HEAD:hub-notes/topic-a.md"), b"Topic A\n")
+            hub.publish(self.data, AGENT_ID, b"Topic A\n", document_id="topic-a")
+            self.assertEqual(hub.load_readers(registry)["openai"]["allow"], [])
+
+    def test_failed_projection_can_be_retried_without_an_extra_commit(self):
+        hub.publish(self.data, AGENT_ID, b"Hello\n", initial=True)
+        with patch.object(hub, "save_json", side_effect=OSError("simulated disk write failure")):
+            with self.assertRaises(OSError):
+                hub.publish(self.data, AGENT_ID, b"Topic A\n", document_id="topic-a")
+        committed = hub.git(self.repo, "rev-parse", "HEAD")
+        self.assertNotIn("topic-a", hub.verify_snapshot(self.data)["documents"])
+        hub.publish(self.data, AGENT_ID, b"Topic A\n", document_id="topic-a")
+        self.assertEqual(hub.git(self.repo, "rev-parse", "HEAD"), committed)
+        self.assertIn("topic-a", hub.verify_snapshot(self.data)["documents"])
+
     def test_archive_filter(self):
         for path in ("/etc/passwd", "letta/../private", "admin/letta-token"):
             with self.assertRaises(ValueError):
@@ -172,6 +250,7 @@ class OperatorTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age binaries not installed")
     def test_encrypted_backup_and_restore_to_empty_target(self):
         hub.publish(self.data, AGENT_ID, b"Recover this fixture\n", initial=True)
+        hub.publish(self.data, AGENT_ID, b"Second document\n", document_id="restore-topic")
         source = hub.verify_snapshot(self.data)
         with tempfile.TemporaryDirectory() as work:
             work = Path(work)
@@ -207,6 +286,50 @@ class OperatorTests(unittest.TestCase):
         self.assertEqual(config["url"], "http://127.0.0.1:9999/mcp")
         self.assertEqual(config["bearer_token_env_var"], "HUB_TEST_TOKEN")
         self.assertEqual(config["default_tools_approval_mode"], "prompt")
+
+
+class ClientProfileTests(unittest.TestCase):
+    def setUp(self):
+        workspace = self.enterContext(tempfile.TemporaryDirectory())
+        self.profile = Path(workspace) / "client.toml"
+        self.example = (ROOT / "client.example.toml").read_text()
+        self.profile.write_text(self.example)
+        self.command = [sys.executable, str(ROOT / "scripts" / "configure-codex.py"), "--profile", str(self.profile)]
+
+    def test_profile_generates_compatible_codex_ssh_and_skills_settings(self):
+        self.profile.write_text(self.example + '\n[mcp_servers.reference]\nurl = "https://docs.example.com/mcp"\n'
+                                'enabled_tools = ["search_docs"]\ntoken_env = "DOCS_READER_TOKEN"\n')
+        config = tomllib.loads(subprocess.check_output(self.command, text=True))["mcp_servers"]
+        self.assertEqual(config["personal_agent_hub"]["url"], "http://127.0.0.1:8765/mcp")
+        self.assertEqual(config["reference"]["enabled_tools"], ["search_docs"])
+        self.assertEqual(config["reference"]["default_tools_approval_mode"], "prompt")
+        self.assertEqual(config["reference"]["bearer_token_env_var"], "DOCS_READER_TOKEN")
+        ssh_config = self.profile.with_suffix(".ssh")
+        ssh_config.write_bytes(subprocess.check_output([*self.command, "--format", "ssh"]))
+        if shutil.which("ssh"):
+            checked = subprocess.check_output(["ssh", "-G", "-F", str(ssh_config), "personal-hub"], text=True,
+                                               stderr=subprocess.DEVNULL)
+            self.assertIn("stricthostkeychecking true", checked)
+            self.assertRegex(checked, r"localforward \[?127\.0\.0\.1\]?:8765 /srv/personal-agent-hub/runtime/socket/mcp\.sock")
+        command = subprocess.check_output([*self.command, "--format", "skills"], text=True)
+        self.assertIn("skills@1.9.1 add", command)
+        self.assertIn("--skill hub-context --agent codex", command)
+
+    def test_profile_rejects_credentials_reuse_and_ssh_config_injection(self):
+        for additional in ('url = "https://credential@docs.example.com/mcp"\nenabled_tools = ["read"]',
+                           'url = "https://docs.example.com/mcp?token=sensitive"\nenabled_tools = ["read"]',
+                           'url = "https://docs.example.com/mcp"\nenabled_tools = []',
+                           'url = "https://docs.example.com/mcp"\nenabled_tools = ["read"]\n'
+                           'token_env = "PERSONAL_AGENT_HUB_TOKEN"'):
+            self.profile.write_text(self.example + "\n[mcp_servers.bad]\n" + additional)
+            result = subprocess.run(self.command, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+            self.assertNotIn(b"sensitive", result.stderr)
+        self.profile.write_text(self.example.replace('user = "hub-reader"', 'user = "hub-reader\\nProxyCommand id"'))
+        result = subprocess.run([*self.command, "--format", "ssh"], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(result.stdout)
 
 
 if __name__ == "__main__":

@@ -3,3 +3,5 @@ runtime/
 backups/
 __pycache__/
 .venv/
+
+/client.local.toml
