@@ -1,0 +1,81 @@
+services:
+  letta:
+    image: ghcr.io/letta-ai/letta-code:0.34.77@sha256:be5007eccff9cd68d3f86e05d9e8a5572cd424aa7c08115f083bcf171b7d18b8
+    # Override the upstream entrypoint, which also starts cron.
+    entrypoint: [letta, server, --backend, local, --listen, ws://127.0.0.1:4500, --ws-auth, capability-token, --ws-token-file, /run/hub/letta-token]
+    user: "${HUB_OWNER_UID:?set HUB_OWNER_UID}:${HUB_OWNER_GID:?set HUB_OWNER_GID}"
+    working_dir: /tmp
+    environment:
+      HOME: /state
+      LETTA_LOCAL_BACKEND_DIR: /state/local
+      DISABLE_AUTOUPDATER: '1'
+      LETTA_TELEMETRY_DISABLED: '1'
+    volumes:
+      - type: bind
+        source: ./runtime/data/letta
+        target: /state
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/admin/letta-token
+        target: /run/hub/letta-token
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./letta/bootstrap.cjs
+        target: /opt/hub/bootstrap.cjs
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --max-time, '3', 'http://127.0.0.1:4500/readyz']
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 20s
+    init: true
+    read_only: true
+    tmpfs: ['/tmp:rw,nosuid,nodev,size=128m']
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 1g
+    restart: unless-stopped
+    logging: &logs
+      driver: local
+      options: {max-size: '10m', max-file: '3'}
+
+  gateway:
+    build:
+      context: ./gateway
+    user: "${HUB_OWNER_UID:?set HUB_OWNER_UID}:${HUB_SOCKET_GID:?set HUB_SOCKET_GID}"
+    volumes:
+      - type: bind
+        source: ./runtime/data/published
+        target: /published
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/readers
+        target: /readers
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/socket
+        target: /socket
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, python, /app/server.py, health]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 10s
+    init: true
+    read_only: true
+    tmpfs: ['/tmp:rw,nosuid,nodev,size=32m']
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logs

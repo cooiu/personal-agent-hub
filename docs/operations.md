@@ -1,0 +1,72 @@
+# VPS operator runbook
+
+## Install and initialize
+
+Use a patched Linux VPS with at least 2 GiB RAM and local persistent storage. Install Docker Engine and Compose from official packages or the pinned Compose release, and verify `docker compose version`. Install Git, Python 3.12+, and OpenSSH. Use an operator account with local Docker access. Keep the checkout on an owner-controlled path with no writable ancestor for other accounts. Do not use a remote Docker context or mount the Docker socket into a container. If you need private repository hosting, create it separately and push only tracked files.
+
+Set the VPS security group and host firewall to allow SSH from your admin addresses or a management VPN. Disable root and password-based SSH after verifying key-based access in a separate session. Keep 4500, 8765, 9967 and the optional connector health listener closed to the internet. There are no published container ports. The stack does not install packages, alter SSH or the firewall, or write outside the checkout during initialization. [Docker Engine installation](https://docs.docker.com/engine/install/) · [Docker Compose installation](https://docs.docker.com/compose/install/linux/)
+
+Run `python3 scripts/hub.py prepare`, review the generated `.env`, then run `python3 scripts/hub.py deploy`. `prepare` creates the ignored runtime tree, mode-protected credentials and empty reader registry. `deploy` verifies the Compose configuration, starts and checks Letta, creates or reuses the tagged memory agent, commits the initial sample on first run, and starts the gateway. On repeated deploys it requires the existing agent and confirms the publication still matches the recorded commit. Runtime App Server access requires the separate token mounted from `runtime/admin/letta-token` and a process inside its container namespace.
+
+To protect data at rest, use encrypted VPS storage where available and age-encrypted offsite backups. Keep the repository and infrastructure inventory private. A VPS operator, Docker administrator, or hosting provider with disk access can read unencrypted running state. Local Compose logs are rotated. Log access is privileged and current reader names can reveal device or account associations. Keep logging free of chat bodies, transcripts, tokens, and debug header dumps.
+
+## SSH access
+
+For a separately enrolled read-only SSH account, place just that account and the operator in a dedicated group, for example `hub-readers`. Set `HUB_SOCKET_GID` to its numeric GID, start a fresh operator login to pick up group membership, then rerun `prepare` and `deploy` before enrolling clients. Give the group directory traversal on parent paths to the checkout, for example with a narrow POSIX ACL. It needs traverse access through `runtime` and `runtime/socket`, and the gateway socket grants it read/write connection access. Letta data, the admin directory and the reader registry remain owner-only. Restart the gateway after changing its group and verify the socket ownership. For a single operator Unix account, the default GID works as provided.
+
+If you administer sshd, you can confine a dedicated reader account to local Unix-socket forwarding. Put a tailored `Match` block in your sshd configuration. On systems with a global `DisableForwarding` setting, check the effective configuration for this user.
+
+```sshconfig
+Match User hub-reader
+    AuthenticationMethods publickey
+    AllowTcpForwarding no
+    AllowStreamLocalForwarding local
+    AllowAgentForwarding no
+    X11Forwarding no
+    PermitTunnel no
+    PermitTTY no
+    MaxSessions 0
+```
+
+Validate with `sshd -t` and check the effective rule with `sshd -T -C user=hub-reader,host=your-vps,addr=192.0.2.10` using your real test source IP. Apply configuration manually with an operator session kept open. `MaxSessions 0` blocks shell, login and subsystem sessions while allowing forwarding. Unix socket forwarding relies on the account's filesystem permissions. Protect other host sockets independently, keep this user out of Docker, and avoid unrelated group memberships. Use a distinct public key per host. [OpenSSH client forwarding](https://man.openbsd.org/ssh.1) · [OpenSSH server settings](https://man.openbsd.org/sshd_config)
+
+## Publish and revoke
+
+1. Draft a replacement Markdown document of up to 8,192 UTF-8 bytes. Keep it outside the tracked source tree. The owning agent's root MemFS points to `hub-context.md`. This one document is what enrolled clients can read.
+2. Run `python3 scripts/hub.py publish /private/path/context.md` from a private terminal. Review the diff and confirm by typing `publish <compose-project>`. The command commits the reviewed bytes to the Letta MemFS repository and atomically updates the gateway publication. If interrupted between the commit and publication, rerun with the same file. Do not edit this managed MemFS file concurrently through another client.
+3. Verify using `tests/smoke.py` and one intended reader credential. Test revocation with a spare reader, then run `python3 scripts/hub.py revoke spare-reader`, type the requested approval phrase, and confirm the old token yields HTTP 401. For a lost SSH key, also revoke it on the host and terminate the associated sessions.
+
+Only the operator can modify this deployment through its shipped interfaces. Client reads require approval in the supplied Codex configuration and in the Responses API example. Backups, the Git history, and data previously returned to a client may retain earlier values after a publication changes. A full purge is a separate manual data-retention operation. Keep credentials, private keys and full work conversations out of memory. Approve writes, permission changes, disabling access, and any data removal through the operator's terminal. The CLI offers no in-place destructive restore or data-wipe command.
+
+## Back up and recover
+
+1. Generate an age identity on a trusted separate machine using `age-keygen -o /private/recovery-identity.txt`. Put only its public recipient on the VPS and keep the private identity separately in the recovery vault. An age recipient is public and can be used by anyone to encrypt, so keep independent record of archive provenance and checksums.
+2. Create a private backup directory and run `python3 scripts/hub.py backup <age-public-recipient> backups/hub-YYYY-MM-DD.tar.gz.age`. It verifies the publication, stops Letta for a consistent disk snapshot, streams the archive through age, and starts Letta again when it was running. The gateway can serve the last verified publication during the backup. Upload the encrypted archive to separate storage and record its checksum, the checked-out Git revision and the source host. The archive includes Letta state and the published revision. It excludes the reader registry, admin token, SSH keys, runtime API keys and `.env`.
+3. On a recovery target, use a fresh checkout at the same code pin and a unique Compose project name. Run `prepare` and configure the operator UID/GID and socket group. Do not run `deploy` before restore. Bring the private age identity to the trusted recovery host only for the recovery window.
+4. Run `python3 scripts/hub.py restore /private/hub-YYYY-MM-DD.tar.gz.age /private/recovery-identity.txt`. Verify the archive source and approve the named empty destination in the terminal. It validates the encrypted archive and recorded Letta commit before adopting the state. Then run `deploy`, compare the Letta revision, issue fresh credentials and perform the client smoke test. Existing Docker containers or populated destination state cause restore to refuse. If a test archive fails validation the target remains recoverable.
+5. Rehearse restore before depending on the first backup. Pick an interval that meets your recovery point objective, keep backups off-host and rotate them using your chosen retention policy. When migrating the primary, follow [the server identity plan](identity.md#one-owner-multiple-accounts-and-servers).
+
+## Verify and troubleshoot
+
+With a valid holder's credential in `PERSONAL_AGENT_HUB_TOKEN`, run on the VPS as the operator or reader:
+
+```bash
+python3 scripts/hub.py status   # operator only
+python3 tests/smoke.py runtime/socket/mcp.sock --expect 'Personal Agent Hub is ready.'
+```
+
+The live smoke checks gateway readiness, rejects an unauthenticated request, initializes MCP, verifies the read-only tool list and fetches a known document. Use a current harmless marker after replacing the sample. Test from each actual client execution environment. In Codex, `/mcp` should list the hub and a fetch should return the same revision. In a permitted ChatGPT web account, confirm plugin discovery, fetch a harmless fixture and inspect the integration's reader label in gateway logs. When checking exposure, verify that Compose publishes no ports and that unapproved remote addresses cannot access the VPS SSH port. Keep archive restore, reader revocation, and a service restart in your acceptance checklist.
+
+For local development use Python 3.12 and the hashed requirements:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: --require-hashes -r gateway/requirements.lock
+.venv/bin/python -m unittest discover -s tests -v
+# Optional integration with the installed, pinned npm package and Node.js 22.23.4
+bash tests/local-letta.sh /absolute/node-bin-dir /absolute/node_modules "$PWD/.venv/bin/python"
+# Optional disposable project on a local Docker Engine only
+bash tests/compose-local.sh
+```
+
+For Docker diagnostics, use `docker compose ps` and `docker compose logs --tail 100 letta gateway` inside the deployment checkout. A missing socket usually means the gateway failed startup, the directory permissions are wrong, or the host path is too long. A 401 means the credential is absent, mismatched, or revoked. A 421 means the caller's host header is outside the loopback allowlist. Use the documented SSH or tunnel route. If Letta is unhealthy, inspect `/readyz` from inside the container and confirm the user, token file and writable state path. If an upgrade fails, recover using the prior pin and a verified backup on a fresh target.

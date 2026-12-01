@@ -1,0 +1,17 @@
+# Versions and upstream sources
+
+Baseline reviewed on 2026-12-01. Image references in the repository include the registry's multi-platform manifest digest. The target is Linux amd64 or arm64. Test the intended machine's architecture before using it as primary.
+
+| Component | Pin | Role |
+| --- | --- | --- |
+| Letta Code App Server | `0.34.77` | Official `ghcr.io/letta-ai/letta-code` image, local backend with Git-backed MemFS. The retired V1 Python server and its PostgreSQL layout are excluded. [Release](https://github.com/letta-ai/letta-code/releases/tag/v0.34.77) · [Current deployment](https://github.com/letta-ai/letta-app-server-deploy) · [V1 support status](https://github.com/letta-ai/letta/blob/main/SECURITY.md) |
+| Docker Compose plugin | `5.8.1` | Use with a supported, patched Docker Engine. Compose manages the two containers, socket bind mount and health checks. Verify release checksums before manual installation. [Release](https://github.com/docker/compose/releases/tag/v5.8.1) · [Linux installation](https://docs.docker.com/compose/install/linux/) |
+| MCP gateway | MCP Python SDK `2.3.0`, Uvicorn `0.50.0`, Python `3.12.16-slim-bookworm` | Streamable HTTP over a Unix socket with stateless requests and legacy MCP discovery. The official Python image is pulled from Google’s Docker Hub mirror using the verified digest. The full transitive dependency set is hash-locked. No multi-backend gateway is needed for one reviewed document. [MCP SDK](https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.3.0) · [Uvicorn](https://pypi.org/project/uvicorn/0.50.0/) · [Python image](https://hub.docker.com/_/python) |
+| OpenAI Secure MCP Tunnel | `tunnel-client 0.0.21` | Optional outbound-only connector for eligible ChatGPT and Responses API clients. [Release](https://github.com/openai/tunnel-client/releases/tag/v0.0.21) · [Configuration](https://github.com/openai/tunnel-client/blob/v0.0.21/docs/configuration.md) |
+| Vercel Skills CLI | `skills@1.9.1` | Optional explicit installation of the reviewed local skill on Codex hosts. [Release](https://github.com/vercel-labs/skills/releases/tag/v1.9.1) · [Command reference](https://github.com/vercel-labs/skills/blob/v1.9.1/docs/commands.md) |
+| chezmoi | `2.74.2` | Optional for syncing the secret-free Codex configuration via private Git. A manually maintained TOML table also works. [Release](https://github.com/twpayne/chezmoi/releases/tag/v2.74.2) · [Configuration management](https://www.chezmoi.io/user-guide/command-overview/) |
+| age | `1.3.2` | Public-key encryption for backups. [Release and checksums](https://github.com/FiloSottile/age/releases/tag/v1.3.2) |
+
+Use the OS-maintained OpenSSH and Git packages. The operator CLI uses Python 3.12's tar extraction filtering. The Letta bootstrap imports the App Server client shipped in the pinned Letta Code image, uses tagged-agent discovery, and verifies the local agent ID shape. The operator reads MemFS at the pinned release's local path, so re-run the fixture tests on upgrades. [App Server client](https://docs.letta.com/self-hosting/app-server/quickstart) · [Pinned Letta source](https://github.com/letta-ai/letta-code/tree/v0.34.77)
+
+To update, review upstream security releases, back up the hub, and test new pins against a restored copy. Rebuild the Python lock with `uv pip compile --python-version 3.12 --generate-hashes --output-file gateway/requirements.lock gateway/requirements.in`. Check the resulting image references, smoke-test the tools and the restore, and promote changes only after review.
