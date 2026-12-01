@@ -1,0 +1,46 @@
+{
+	admin off
+	email {$HUB_TLS_EMAIL}
+}
+
+{$HUB_CLOUD_HOST} {
+	header {
+		Strict-Transport-Security "max-age=15552000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+
+	@admin path /admin /admin/*
+	handle @admin {
+		basic_auth {
+			import /run/hub-auth/owner.caddy
+		}
+		reverse_proxy unix//console/console.sock {
+			header_up Host {$HUB_CLOUD_HOST}
+			header_up -Authorization
+			header_up X-Hub-Console owner
+		}
+	}
+
+	@agent path /mcp /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp
+	handle @agent {
+		reverse_proxy unix//mcp/mcp.sock {
+			header_up Host {$HUB_CLOUD_HOST}
+			header_up -X-Hub-Console
+			header_up -X-Hub-Tunnel-Key
+		}
+	}
+
+	@public path / /connect /connect.json /assets/hub.css /assets/hub.js
+	handle @public {
+		reverse_proxy unix//console/console.sock {
+			header_up Host {$HUB_CLOUD_HOST}
+			header_up -Authorization
+			header_up -X-Hub-Console
+		}
+	}
+
+	handle {
+		respond "Not found" 404
+	}
+}

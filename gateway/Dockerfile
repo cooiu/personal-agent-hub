@@ -3,6 +3,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.lock ./
 RUN python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements.lock
-COPY --chmod=0644 server.py hub_data.py ./
+COPY --chmod=0644 server.py hub_data.py cloud_auth.py hub_catalog.py codex_mcp.py ./
 USER 65532:65532
 CMD ["python", "/app/server.py"]

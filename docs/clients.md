@@ -1,5 +1,7 @@
 # Connect clients
 
+For URL-based onboarding and per-account OAuth, use the [cloud deployment guide](cloud.md). This page covers the original SSH and Secure MCP Tunnel profiles.
+
 ## Local Codex
 
 1. Enroll a reader with `python3 scripts/hub.py enroll laptop-personal` on the VPS. Save its token. Verify the VPS SSH host key out of band and install your device's SSH public key. For a read-only SSH account, see [SSH access](operations.md#ssh-access).

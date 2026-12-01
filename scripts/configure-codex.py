@@ -3,7 +3,6 @@
 
 import argparse
 import ipaddress
-import json
 import os
 import re
 import shlex
@@ -14,6 +13,9 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "gateway"))
+from codex_mcp import mcp_table
+
 NAME = r"[A-Za-z][A-Za-z0-9_-]{0,63}"
 TOKEN_ENV = r"[A-Z][A-Z0-9_]{0,63}"
 DEFAULT_CODEX = {"name": "personal_agent_hub", "port": 8765, "token_env": "PERSONAL_AGENT_HUB_TOKEN"}
@@ -117,15 +119,6 @@ def load_profile(path: Path) -> dict:
     if len(set(skills)) != len(skills):
         raise ValueError("Duplicate skill in client profile.")
     return {"codex": hub, "ssh": ssh, "servers": servers, "skills": skills}
-
-
-def mcp_table(name: str, url: str, tools: list[str], token_env: str | None) -> str:
-    rows = [f"[mcp_servers.{name}]", f"url = {json.dumps(url, ensure_ascii=False)}"]
-    if token_env is not None:
-        rows.append(f"bearer_token_env_var = {json.dumps(token_env)}")
-    rows.extend((f"enabled_tools = {json.dumps(tools)}", 'default_tools_approval_mode = "prompt"',
-                 "startup_timeout_sec = 10", "tool_timeout_sec = 15"))
-    return "\n".join(rows)
 
 
 def render_codex(hub: dict, servers: dict) -> str:

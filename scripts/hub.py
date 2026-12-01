@@ -18,6 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "gateway"))
+from cloud_auth import load_identities
+from hub_catalog import CATALOG, load_catalog
 from hub_data import (AGENT_ID, MAX_CONTEXT_BYTES, MAX_DOCUMENTS, PERSONAL_CONTEXT, READER_NAME,
                       context_text, load_readers, load_snapshot, read_bounded, validate_grants, validate_id)
 
@@ -25,6 +27,7 @@ RUNTIME = ROOT / "runtime"
 DATA = RUNTIME / "data"
 ADMIN = RUNTIME / "admin"
 READERS = RUNTIME / "readers" / "registry.json"
+IDENTITIES = RUNTIME / "cloud-identities" / "grants.json"
 CONTEXT = "hub-context.md"
 NOTES_DIR = "hub-notes"
 CONFIG = ROOT / ".env"
@@ -312,21 +315,34 @@ def set_scope(name: str, grants: list[str]):
     save_json(READERS, readers)
 
 
-def withdraw(document_id: str):
+def withdraw_document(data: Path, readers_path: Path, identities_path: Path, document_id: str):
     validate_id(document_id)
     if document_id == PERSONAL_CONTEXT:
         raise ValueError("The personal context is required. Publish a replacement or change reader grants.")
-    snapshot = verify_snapshot(DATA)
+    snapshot = verify_snapshot(data)
     if document_id not in snapshot["documents"]:
         raise ValueError("Document is not published.")
-    readers = load_readers(READERS)
-    approve(f"withdraw {document_id}")
-    for reader in readers.values():
-        if document_id in reader["allow"]:
-            reader["allow"].remove(document_id)
-    save_json(READERS, readers)
+    readers = load_readers(readers_path)
+    identities = load_identities(identities_path) if identities_path.is_file() else None
+    for registry in (readers, identities["subjects"] if identities else {}):
+        for reader in registry.values():
+            if document_id in reader["allow"]:
+                reader["allow"].remove(document_id)
+    catalog_path = data / "published" / CATALOG
+    catalog = load_catalog(catalog_path)
+    save_json(readers_path, readers)
+    if identities is not None:
+        save_json(identities_path, identities)
+    if document_id in catalog["documents"]:
+        del catalog["documents"][document_id]
+        save_json(catalog_path, catalog)
     del snapshot["documents"][document_id]
-    save_json(DATA / "published" / "context.json", snapshot)
+    save_json(data / "published" / "context.json", snapshot)
+
+
+def withdraw(document_id: str):
+    approve(f"withdraw {document_id}")
+    withdraw_document(DATA, READERS, IDENTITIES, document_id)
     print(f"Withdrew {document_id} from all readers. Its Letta history remains available to the operator.")
 
 
@@ -355,6 +371,7 @@ def backup(recipient: str, output: Path):
         raise ValueError("Use a new archive path outside the Letta data tree.")
     require_local_docker()
     verify_snapshot(DATA)
+    load_catalog(DATA / "published" / CATALOG)
     running = "letta" in compose("ps", "--status", "running", "--services", capture=True).splitlines()
     try:
         if running:
@@ -402,6 +419,7 @@ def restore(archive_path: Path, identity: Path):
         if code:
             raise ValueError("age could not authenticate and decrypt the archive.")
         verify_snapshot(stage)
+        load_catalog(stage / "published" / CATALOG)
         for folder in ("letta", "published"):
             (DATA / folder).rmdir()
         try:

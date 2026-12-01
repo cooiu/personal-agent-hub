@@ -3,3 +3,6 @@
 !requirements.lock
 !server.py
 !hub_data.py
+!cloud_auth.py
+!hub_catalog.py
+!codex_mcp.py

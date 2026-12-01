@@ -7,6 +7,7 @@ from pathlib import Path
 PERSONAL_CONTEXT = "personal-context"
 MAX_CONTEXT_BYTES = 8_192
 MAX_DOCUMENTS = 32
+CLIENT_CATALOG_LIMITS = {"mcp": 20, "skills": 50}
 MAX_SNAPSHOT_BYTES = 2 * MAX_DOCUMENTS * MAX_CONTEXT_BYTES + 32_768
 AGENT_ID = re.compile(r"agent-local-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 REVISION = re.compile(r"[0-9a-f]{40}")

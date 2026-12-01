@@ -252,6 +252,10 @@ class OperatorTests(unittest.TestCase):
         hub.publish(self.data, AGENT_ID, b"Recover this fixture\n", initial=True)
         hub.publish(self.data, AGENT_ID, b"Second document\n", document_id="restore-topic")
         source = hub.verify_snapshot(self.data)
+        catalog_path = Path("published/catalog.json")
+        catalog = hub.load_catalog(self.data / catalog_path)
+        catalog["documents"]["restore-topic"] = {"section": "docs", "group": "runbook", "sources": []}
+        hub.save_json(self.data / catalog_path, catalog)
         with tempfile.TemporaryDirectory() as work:
             work = Path(work)
             identity = work / "identity"
@@ -276,6 +280,7 @@ class OperatorTests(unittest.TestCase):
                 self.assertFalse(any((target / "letta").iterdir()))
                 hub.restore(archive, identity)
                 self.assertEqual(hub.verify_snapshot(target), source)
+                self.assertEqual(hub.load_catalog(target / catalog_path), catalog)
                 with self.assertRaises(ValueError):
                     hub.restore(archive, identity)
 

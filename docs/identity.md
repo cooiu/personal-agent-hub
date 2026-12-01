@@ -8,6 +8,8 @@ Codex on multiple machines can read the same VPS over separately enrolled SSH ke
 
 Within a deployment the operator grants each reader an explicit set of published document IDs. The gateway applies the grants to both search and fetch. These grants are useful for limiting a device or a workspace plugin to selected memory. Holders of the same tunnel credential share those grants. The isolation boundary for another person or untrusted tenant is a separate deployment.
 
+In [cloud mode](cloud.md), an account is identified by the trusted OAuth issuer and stable subject. The same account authorizing the Hub from multiple devices receives the same explicit document, MCP configuration, and Skills catalog grants. These grants are independent. Only enabled catalog items are served. This lets a new client enroll through the provider without transferring a static secret. Withdraw access in the console for every session belonging to that subject. The owner console has a separate credential and can revoke Agent access without changing the owner's management login.
+
 Use one writable primary per hub. Other servers can be readers or cold recovery targets. Take a backup, restore to a new deployment, verify the recorded Letta ID and context revision, and explicitly turn off publishing and tunnel service on the old primary before opening reads on the promoted one. Re-enroll credentials at the recovery target. The MVP has no automatic replication, distributed coordination, or failover.
 
 ## Operating roles

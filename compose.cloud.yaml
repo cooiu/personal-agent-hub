@@ -1,0 +1,138 @@
+# Run with compose.yaml after the local Letta bootstrap initialized its persistent state.
+services:
+  console:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    user: "${HUB_OWNER_UID:?set HUB_OWNER_UID}:${HUB_OWNER_GID:?set HUB_OWNER_GID}"
+    environment: &oidc
+      HUB_PUBLIC_ORIGIN: "https://${HUB_CLOUD_HOST:?set HUB_CLOUD_HOST}"
+      HUB_OIDC_ISSUER: "${HUB_OIDC_ISSUER:?set HUB_OIDC_ISSUER}"
+      HUB_OIDC_JWKS_URL: "${HUB_OIDC_JWKS_URL:?set HUB_OIDC_JWKS_URL}"
+      HUB_OIDC_SCOPE: "${HUB_OIDC_SCOPE:-hub:read}"
+    volumes:
+      - type: bind
+        source: ./runtime/data
+        target: /app/runtime/data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/readers
+        target: /app/runtime/readers
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/cloud-identities
+        target: /app/runtime/cloud-identities
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/operator.lock
+        target: /app/runtime/operator.lock
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/cloud/console
+        target: /socket
+        bind: {create_host_path: false}
+    network_mode: none
+    healthcheck:
+      test: [CMD, python, /app/web/console.py, health]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+    init: true
+    read_only: true
+    tmpfs: ['/tmp:rw,nosuid,nodev,size=32m']
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    pids_limit: 64
+    restart: unless-stopped
+
+  cloud_mcp:
+    build:
+      context: ./gateway
+    user: "${HUB_OWNER_UID:?set HUB_OWNER_UID}:${HUB_OWNER_GID:?set HUB_OWNER_GID}"
+    environment: *oidc
+    volumes:
+      - type: bind
+        source: ./runtime/data/published
+        target: /published
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/cloud-identities
+        target: /identities
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/cloud/mcp
+        target: /socket
+        bind: {create_host_path: false}
+    networks: [identity_egress]
+    healthcheck:
+      test: [CMD, python, /app/server.py, health]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+    init: true
+    read_only: true
+    tmpfs: ['/tmp:rw,nosuid,nodev,size=32m']
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    pids_limit: 64
+    restart: unless-stopped
+
+  edge:
+    image: mirror.gcr.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    user: "${HUB_OWNER_UID:?set HUB_OWNER_UID}:${HUB_OWNER_GID:?set HUB_OWNER_GID}"
+    environment:
+      HUB_CLOUD_HOST: "${HUB_CLOUD_HOST:?set HUB_CLOUD_HOST}"
+      HUB_TLS_EMAIL: "${HUB_TLS_EMAIL:?set HUB_TLS_EMAIL}"
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - type: bind
+        source: ./cloud/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/cloud/basic-auth
+        target: /run/hub-auth
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/cloud/console
+        target: /console
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/cloud/mcp
+        target: /mcp
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/cloud/caddy-data
+        target: /data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./runtime/cloud/caddy-config
+        target: /config
+        bind: {create_host_path: false}
+    depends_on:
+      console: {condition: service_healthy}
+      cloud_mcp: {condition: service_healthy}
+    networks: [tls_egress]
+    init: true
+    read_only: true
+    tmpfs: ['/tmp:rw,nosuid,nodev,size=32m']
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    pids_limit: 64
+    restart: unless-stopped
+
+networks:
+  identity_egress: {}
+  tls_egress: {}

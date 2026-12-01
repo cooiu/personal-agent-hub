@@ -1,0 +1,17 @@
+*
+!gateway/
+!gateway/server.py
+!gateway/hub_data.py
+!gateway/cloud_auth.py
+!gateway/codex_mcp.py
+!gateway/hub_catalog.py
+!gateway/requirements.lock
+!scripts/
+!scripts/hub.py
+!web/
+!web/Dockerfile
+!web/console.py
+!web/catalog_view.py
+!web/assets/
+!web/assets/hub.css
+!web/assets/hub.js
